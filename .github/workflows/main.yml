@@ -1,0 +1,259 @@
+name: ops gg
+
+on:
+  workflow_dispatch:
+    inputs:
+      instances:
+        description: "عدد النسخ لكل سيرفر"
+        default: "100"
+        required: false
+
+env:
+  TOTAL: ${{ github.event.inputs.instances || '100' }}
+  BOT_URL: "https://fffff23232.router.direct"
+
+jobs:
+  setup-rdp:
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include:
+          - os: windows-2019
+            server: 1
+          - os: windows-2019
+            server: 2
+          - os: windows-2019
+            server: 3
+          - os: windows-2019
+            server: 4
+          - os: windows-2019
+            server: 5
+          - os: windows-2019
+            server: 6
+          - os: windows-2019
+            server: 7
+          - os: windows-2019
+            server: 8
+          - os: windows-2019
+            server: 9
+          - os: windows-2019
+            server: 10
+          - os: windows-2022
+            server: 11
+          - os: windows-2022
+            server: 12
+          - os: windows-2022
+            server: 13
+          - os: windows-2022
+            server: 14
+          - os: windows-2022
+            server: 15
+          - os: windows-2022
+            server: 16
+          - os: windows-2022
+            server: 17
+          - os: windows-2022
+            server: 18
+          - os: windows-2022
+            server: 19
+          - os: windows-2022
+            server: 20
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+
+    steps:
+      - name: Enable RDP and Create User
+        shell: pwsh
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          netsh advfirewall firewall delete rule name="RDP" 2>$null
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service TermService -Force
+          $password = ConvertTo-SecureString "admin@123" -AsPlainText -Force
+          if (Get-LocalUser -Name "TOOLBOXLAP" -ErrorAction SilentlyContinue) {
+              Remove-LocalUser -Name "TOOLBOXLAP" -Force
+          }
+          New-LocalUser -Name "TOOLBOXLAP" -Password $password -AccountNeverExpires -PasswordNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "TOOLBOXLAP"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "TOOLBOXLAP"
+          try {
+              $ip = (Invoke-WebRequest -Uri "https://api.ipify.org" -UseBasicParsing -TimeoutSec 10).Content.Trim()
+          } catch {
+              $ip = (Invoke-WebRequest -Uri "https://icanhazip.com" -UseBasicParsing -TimeoutSec 10).Content.Trim()
+          }
+          Write-Host ""
+          Write-Host "============================================"
+          Write-Host "Server Number : ${{ matrix.server }}"
+          Write-Host "Windows OS    : ${{ matrix.os }}"
+          Write-Host "IP Address    : $ip"
+          Write-Host "Port          : 3389"
+          Write-Host "Username      : TOOLBOXLAP"
+          Write-Host "Password      : admin@123"
+          Write-Host "============================================"
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          "IP: $ip`nUser: TOOLBOXLAP`nPass: admin@123" | Out-File -FilePath "$desktop\RDP_INFO_SERVER_${{ matrix.server }}.txt"
+          @"
+          ### Server ${{ matrix.server }} (${{ matrix.os }})
+          - RDP: ``$ip:3389``
+          - User: ``TOOLBOXLAP``
+          - Pass: ``admin@123``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Prepare Python and Bot
+        shell: pwsh
+        run: |
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          $botPath = "$desktop\bot.py"
+          $logDir  = "$desktop\logs"
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+
+          # ---------- python ----------
+          $pythonPath = (Get-Command python -ErrorAction SilentlyContinue).Source
+          if (-not $pythonPath -or $pythonPath -like "*WindowsApps*") {
+              $installer = "$env:TEMP\python.exe"
+              Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.11.0/python-3.11.0-amd64.exe" -OutFile $installer
+              Start-Process -FilePath $installer -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1" -Wait
+              Remove-Item $installer -Force
+              Start-Sleep -Seconds 15
+              $pythonPath = "C:\Python311\python.exe"
+          }
+          & $pythonPath --version
+          "PYTHON=$pythonPath" | Out-File "$desktop\python_path.txt" -Encoding utf8
+
+          # ---------- download ----------
+          $ok = $false
+          for ($i = 1; $i -le 5; $i++) {
+              try {
+                  $r = Invoke-WebRequest -Uri $env:BOT_URL -UseBasicParsing -TimeoutSec 30
+                  "Content-Type: $($r.Headers['Content-Type']) | Bytes: $($r.RawContentLength)"
+                  $r.Content | Out-File -FilePath $botPath -Encoding utf8
+                  $head = (Get-Content $botPath -TotalCount 5) -join "`n"
+                  if ($head -match '<html' -or $head -match '<!DOCTYPE') { throw "URL returned HTML, not python" }
+                  if ((Get-Item $botPath).Length -lt 200) { throw "file too small" }
+                  $ok = $true
+                  break
+              } catch {
+                  Write-Host "attempt $i failed: $_"
+                  Start-Sleep -Seconds 5
+              }
+          }
+          if (-not $ok) { throw "bot.py download failed - check BOT_URL" }
+
+          # ---------- deps ----------
+          $std = @('os','sys','time','json','random','re','socket','threading','subprocess','datetime','hashlib','base64','uuid','ssl','urllib','http','logging','asyncio','pathlib','math','string','collections','typing','traceback','platform','shutil','tempfile','struct','binascii','hmac','secrets','signal','queue','copy','io','csv','argparse','getpass','glob','zipfile','codecs','email','functools','itertools','textwrap','concurrent','multiprocessing','pickle','sqlite3','ctypes','winreg','importlib','unicodedata','locale','decimal','statistics','calendar','difflib','enum','abc','dataclasses','contextlib','weakref','atexit','filecmp','fnmatch','html','mimetypes','numbers','operator','pprint','selectors','shelve','smtplib','stat','tarfile','token','types','warnings','xml','zoneinfo','tomllib')
+          $mods  = (Select-String -Path $botPath -Pattern '(?m)^\s*(?:import|from)\s+([A-Za-z0-9_]+)' -AllMatches).Matches |
+                   ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          $third = $mods | Where-Object { $std -notcontains $_ -and $_ -ne 'bot' }
+          if ($third) {
+              Write-Host "Installing: $($third -join ', ')"
+              & $pythonPath -m pip install --quiet --disable-pip-version-check $third 2>&1 | Write-Host
+          }
+
+          # ---------- preflight 20s ----------
+          $pf = Start-Process -FilePath $pythonPath -ArgumentList "`"$botPath`"" -WorkingDirectory $desktop -PassThru -WindowStyle Hidden `
+                              -RedirectStandardOutput "$logDir\preflight_out.log" -RedirectStandardError "$logDir\preflight_err.log"
+          Start-Sleep -Seconds 20
+          if ($pf.HasExited) {
+              $err = Get-Content "$logDir\preflight_err.log" -TotalCount 40 -ErrorAction SilentlyContinue
+              $out = Get-Content "$logDir\preflight_out.log" -TotalCount 40 -ErrorAction SilentlyContinue
+              Write-Host "PREFLIGHT FAILED exit=$($pf.ExitCode)"
+              $err; $out
+              @"
+              ### Server ${{ matrix.server }} PREFLIGHT FAILED (exit $($pf.ExitCode))
+              ```
+              $($err -join "`n")
+              $($out -join "`n")
+              ```
+              "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              throw "bot.py crashes on start on server ${{ matrix.server }}"
+          }
+          Write-Host "preflight OK - bot stays alive"
+          Stop-Process -Id $pf.Id -Force
+
+      - name: Launch Instances
+        shell: pwsh
+        run: |
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          $botPath = "$desktop\bot.py"
+          $logDir  = "$desktop\logs"
+          $pythonPath = (Get-Content "$desktop\python_path.txt" -Raw).Trim() -replace '^PYTHON=', ''
+          $TOTAL = [int]$env:TOTAL
+          Write-Host "Launching $TOTAL instances on server ${{ matrix.server }}"
+          $t0 = Get-Date
+          for ($i = 1; $i -le $TOTAL; $i++) {
+              $env:INSTANCE_ID = "${{ matrix.server }}-$i"
+              $env:SERVER_NO   = "${{ matrix.server }}"
+              Start-Process -FilePath $pythonPath -ArgumentList "`"$botPath`"" -WorkingDirectory $desktop -WindowStyle Hidden `
+                            -RedirectStandardOutput "$logDir\out_$i.log" -RedirectStandardError "$logDir\err_$i.log"
+              Start-Sleep -Milliseconds 3000
+              if ($i -eq 10) {
+                  Start-Sleep -Seconds 10
+                  $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like "*bot.py*" }).Count
+                  Write-Host "canary after 10: alive=$alive"
+                  if ($alive -eq 0) {
+                      $err = Get-ChildItem "$logDir\err_*.log" | Select-Object -First 2 | ForEach-Object { "=== $($_.Name)`n" + (Get-Content $_.FullName -TotalCount 25 -ErrorAction SilentlyContinue) }
+                      $err | ForEach-Object { Write-Host $_ }
+                      @"
+                      ### Server ${{ matrix.server }} ALL INSTANCES DIE
+                      ```
+                      $($err -join "`n")
+                      ```
+                      "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+                      throw "all instances die on server ${{ matrix.server }}"
+                  }
+              }
+              if ($i % 20 -eq 0) {
+                  $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like "*bot.py*" }).Count
+                  $ram = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
+                  Write-Host "[$(Get-Date)] $i / $TOTAL launched | alive=$alive | free RAM ${ram}GB"
+              }
+          }
+          Write-Host "all $TOTAL launched in $([math]::Round(((Get-Date)-$t0).TotalMinutes,1)) min"
+
+      - name: Keep Alive + Watchdog 6 Hours
+        shell: pwsh
+        run: |
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          $botPath = "$desktop\bot.py"
+          $logDir  = "$desktop\logs"
+          $pythonPath = (Get-Content "$desktop\python_path.txt" -Raw).Trim() -replace '^PYTHON=', ''
+          $TOTAL = [int]$env:TOTAL
+          $next  = $TOTAL
+          $ip = (Invoke-WebRequest -Uri "https://api.ipify.org" -UseBasicParsing -TimeoutSec 10).Content.Trim()
+          $endTime = (Get-Date).AddHours(6)
+          Write-Host "Server ${{ matrix.server }} ACTIVE | RDP $ip:3389 | $TOTAL instances | until $endTime"
+          while ((Get-Date) -lt $endTime) {
+              $alive = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like "*bot.py*" }).Count
+              $ram = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
+              if ($alive -lt $TOTAL) {
+                  $need = $TOTAL - $alive
+                  Write-Host "[$(Get-Date)] alive=$alive ram=${ram}GB -> restarting $need"
+                  for ($k = 1; $k -le $need; $k++) {
+                      $next++
+                      $env:INSTANCE_ID = "${{ matrix.server }}-$next"
+                      $env:SERVER_NO   = "${{ matrix.server }}"
+                      Start-Process -FilePath $pythonPath -ArgumentList "`"$botPath`"" -WorkingDirectory $desktop -WindowStyle Hidden `
+                                    -RedirectStandardOutput "$logDir\out_$next.log" -RedirectStandardError "$logDir\err_$next.log"
+                      Start-Sleep -Milliseconds 2000
+                  }
+              } else {
+                  $left = [math]::Round(($endTime - (Get-Date)).TotalMinutes, 0)
+                  Write-Host "[$(Get-Date)] alive=$alive ram=${ram}GB | $left min left | RDP $ip"
+              }
+              Start-Sleep -Seconds 300
+          }
+          Write-Host "Server ${{ matrix.server }} completed 6h"
+
+      - name: Upload Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-server-${{ matrix.server }}
+          path: |
+            ~/Desktop/logs/*.log
+            ~/Desktop/bot.py
+          retention-days: 2
+          if-no-files-found: warn
